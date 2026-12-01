@@ -142,8 +142,6 @@ set NOTES_FILE=%TEMP%\release_notes_%VERSION%.md
     echo 4. O email do diretor ^(configurado no .env^) sera sempre adicionado por ultimo automaticamente
     echo 5. Emails duplicados sao ignorados automaticamente
     echo.
-    echo > O programa busca atualizacoes automaticamente ao iniciar e aplica sem precisar de confirmacao.
-    echo.
     echo ---
     echo.
     echo **SHA-256:** `%SHA256%`

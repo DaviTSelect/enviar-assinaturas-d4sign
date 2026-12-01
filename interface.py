@@ -338,8 +338,6 @@ class Interface(QWidget):
     sinal_doc_falhou        = Signal(int, str)
     sinal_automacao_ok      = Signal(int, int, int)   # total, sucesso, erros
     sinal_automacao_falhou  = Signal(str)
-    _sinal_update           = Signal(str, str)        # texto, cor
-    _sinal_update_concluido = Signal()
 
     def __init__(self):
         self._app = QApplication.instance() or QApplication(sys.argv)
@@ -356,13 +354,11 @@ class Interface(QWidget):
         self._lote: dict | None = None     # envio em andamento
         self._lock_planilha = threading.Lock()
         self.diario = Diario(ARQUIVO_DIARIO)
-        self._novo_exe: str | None = None  # atualização baixada, aguardando
         self.navegador: Navegador | None = None
         self.automacao_em_andamento = False
         self._linhas_duplicadas: list = []
         self._linhas_conferir: list = []
         self._cabecalhos_planilha: list = []
-        self._info_update: dict = {}
 
         self.setWindowTitle('Enviar Assinaturas D4Sign')
         _logo = _base_dir / 'logo_facto.ico'
@@ -390,13 +386,10 @@ class Interface(QWidget):
         self.sinal_doc_falhou.connect(lambda r, _msg: self.tabela_widget.atualizar_status(r, ST_ERRO))
         self.sinal_automacao_ok.connect(self._ao_concluir_automacao)
         self.sinal_automacao_falhou.connect(self._ao_falhar_automacao)
-        self._sinal_update.connect(self._ao_status_update)
-        self._sinal_update_concluido.connect(self._ao_update_concluido)
 
         self._atualizar_estado()
         self.showMaximized()
         QTimer.singleShot(0, self._recuperar_envio_interrompido)
-        threading.Thread(target=self._verificar_atualizacoes_bg, daemon=True).start()
         sys.exit(self._app.exec())
 
     # ── Montagem ──────────────────────────────────────────────────────────────
@@ -634,14 +627,7 @@ class Interface(QWidget):
             _rotulo('Automação D4Sign — Envio de Documentos para Assinatura Digital', 9, '#83919c')
         )
         bot.addStretch()
-        self._btn_update = QPushButton('')
-        self._btn_update.setFlat(True)
-        self._btn_update.setStyleSheet(
-            'QPushButton { color:#83919c; font-family:"Segoe UI"; font-size:9px;'
-            ' border:none; padding:0; background:transparent; }'
-        )
-        self._btn_update.clicked.connect(self._iniciar_atualizacao)
-        bot.addWidget(self._btn_update)
+        bot.addWidget(_rotulo(f'v{VERSION}', 9, '#83919c'))
         root.addLayout(bot)
 
     # ── Estado da UI ──────────────────────────────────────────────────────────
@@ -1214,7 +1200,6 @@ class Interface(QWidget):
         self.row_planilha.definir_valor(Path(self.planilha_path).name)
         self._resetar_confirmacao()
         _dialogo(self, 'Automação concluída', '\n\n'.join(partes), icon)
-        self._instalar_atualizacao()  # se uma atualização ficou aguardando
 
     def _ao_falhar_automacao(self, msg: str):
         self._atualizar_estado()
@@ -1225,7 +1210,6 @@ class Interface(QWidget):
             f'Ocorreu um erro:\n{msg}\n\nConsulte o log: {ERROR_LOG}',
             QMessageBox.Critical,
         )
-        self._instalar_atualizacao()
 
     # ── Reescrita da planilha após automação ──────────────────────────────────
 
@@ -1299,87 +1283,6 @@ class Interface(QWidget):
             salvar(destino)
         wb.close()
         return destino
-
-    # ── Atualizador automático ────────────────────────────────────────────────
-
-    def _verificar_atualizacoes_bg(self):
-        try:
-            from updater import verificar_atualizacao
-            resultado = verificar_atualizacao()
-            if resultado.get("disponivel"):
-                self._info_update = resultado
-                v = resultado.get("versao_nova", "")
-                self._sinal_update.emit(f'⬇ Atualizando para v{v}...', '#e9a833')
-                self._baixar_e_aplicar()
-            elif resultado.get("versao_mais_nova"):
-                self._info_update = resultado
-                v = resultado.get("versao_nova", "")
-                self._sinal_update.emit(f'● Nova versão {v} disponível', '#e9a833')
-            else:
-                self._sinal_update.emit(f'● v{VERSION} — atualizado', '#5aaa7a')
-        except Exception:
-            self._sinal_update.emit(f'v{VERSION}', '#83919c')
-
-    def _ao_status_update(self, texto: str, cor: str):
-        tem_update = bool(self._info_update)
-        self._btn_update.setText(texto)
-        underline = 'text-decoration:underline;' if tem_update else ''
-        cursor = Qt.PointingHandCursor if tem_update else Qt.ArrowCursor
-        self._btn_update.setCursor(cursor)
-        self._btn_update.setStyleSheet(
-            f'QPushButton {{ color:{cor}; font-family:"Segoe UI"; font-size:9px;'
-            f' border:none; padding:0; background:transparent; {underline} }}'
-        )
-
-    def _iniciar_atualizacao(self):
-        if not self._info_update:
-            return
-        url    = self._info_update.get("url_download", "")
-        versao = self._info_update.get("versao_nova", "")
-        if not url:
-            _dialogo(self, 'Atualização disponível',
-                     f'Nova versão {versao} disponível!\n'
-                     'Baixe manualmente em:\ngithub.com/DaviTSelect/enviar-assinaturas-d4sign/releases/latest',
-                     QMessageBox.Information)
-            return
-        self._btn_update.setEnabled(False)
-        self._sinal_update.emit('⬇ Baixando atualização...', '#2563a8')
-        threading.Thread(target=self._baixar_e_aplicar, daemon=True).start()
-
-    def _baixar_e_aplicar(self):
-        try:
-            from updater import baixar_atualizacao
-            def _progresso(baixados, total):
-                if total > 0:
-                    pct = int(baixados * 100 / total)
-                    mb  = baixados / 1_048_576
-                    self._sinal_update.emit(f'⬇ {pct}% ({mb:.1f} MB)...', '#2563a8')
-            self._novo_exe = baixar_atualizacao(self._info_update["url_download"], _progresso)
-            self._sinal_update_concluido.emit()
-        except Exception as e:
-            logger.exception("Falha ao baixar/aplicar atualização")
-            self._sinal_update.emit(f'● Erro ao atualizar: clique para tentar novamente', '#c0351a')
-            self._btn_update.setEnabled(True)
-
-    def _ao_update_concluido(self):
-        if self.automacao_em_andamento or self._lote:
-            self._sinal_update.emit('● Atualização pronta: será aplicada ao terminar o envio', '#e9a833')
-            return
-        self._instalar_atualizacao()
-
-    def _instalar_atualizacao(self):
-        if not self._novo_exe:
-            return
-        from updater import instalar_atualizacao
-        novo, self._novo_exe = self._novo_exe, None
-        try:
-            instalar_atualizacao(novo)
-        except Exception:
-            logger.exception("Falha ao aplicar atualização")
-            self._sinal_update.emit('● Erro ao atualizar: clique para tentar novamente', '#c0351a')
-            self._btn_update.setEnabled(True)
-            return
-        self.close()
 
     def closeEvent(self, event):
         if self.automacao_em_andamento:
